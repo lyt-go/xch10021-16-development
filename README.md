@@ -11,13 +11,17 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
+│   ├── src/views/ChartPackView.vue      航次作业图包管理台
 │   ├── src/data/modules.ts              18个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/chartpack.py 航次作业图包接口
+│   ├── app/chartpack/           图包领域：发布版次、授权、打包、离线核验
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
+│   ├── scripts/verify_chartpack.py  船上断网可用的独立核验脚本（仅标准库）
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
@@ -75,3 +79,59 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 航次作业图包
+
+栖息地制图的 CSV 只有条目，无法随船离线核对。航次作业图包按「整版发布、
+整版打包」组织，保证边界图层、图例、潮位基准、坐标参考四类配套图件始终
+对回同一个已发布版次。
+
+### 领域规则
+
+- **整版发布**：一个版次必须同时齐备四类配套图件，缺任一类拒绝发布，
+  每个组件在发布时固化 SHA-256。
+- **单包单版次**：一个图包内每个海区只绑定一个已发布版次，组件哈希随
+  `manifest.json` 固化，从结构上杜绝「新边界配旧图例」。
+- **授权边界**：图包范围线必须整体落在当趟航次已确认的授权边界内，
+  越界版次不纳入包并在清单中给出原因（`OUT_OF_SCOPE` 等）。
+- **缺图有因**：航次任务里缺少配套图件的海区写入 `missing_areas`，
+  区分无发布版次、版次撤回、组件不齐、越界四种原因。
+- **回执可追溯**：领用回执关联航次编号、边界授权与实际下载版次，
+  并能反查到具体图包编号。
+- **撤回与补发**：版次撤回会把引用它的有效回执标记为「已撤回」；
+  补发图包后旧回执标记为「已补发」并指向新回执。重新打开出航清单
+  即可核对补发/撤回影响和受限地段。
+
+### 主要接口（前缀 `/api/chart-pack`）
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /demo/seed` | 一键铺好东滩场景（授权 + 更正前 v1 / 更正后 v2） |
+| `POST /publications` | 整版发布图件（四件套同版次） |
+| `POST /publications/{id}/withdraw` | 撤回版次并标记受影响回执 |
+| `POST /authorizations` | 确认航次边界授权（含受限地段说明） |
+| `POST /packages` | 按航次打包，默认锁最新合规版次，可指定版次 |
+| `POST /packages/reissue` | 按现行版次补发，旧回执置为已补发 |
+| `GET /packages/{id}/download` | 下载 zip 单包 |
+| `GET /voyages/{id}/departure-checklist` | 出航清单：版次变化、受限地段、回执链 |
+| `POST /verify-local` | 服务端执行同一套离线核验逻辑 |
+
+### 船上离线核验
+
+`backend/scripts/verify_chartpack.py` 只依赖 Python 标准库，可在断网
+电脑上直接运行，支持解压后的图包目录或 zip：
+
+```bash
+python3 scripts/verify_chartpack.py PKG-V501-XXXX.zip
+```
+
+输出实际领用版次、允许作业范围、受限地段、缺图海区与全部不一致问题；
+退出码 0 为核验通过，1 为不通过（如组件哈希不符、范围越界、回执对不上），
+2 为参数或读取错误。
+
+### 测试
+
+```bash
+cd backend
+python3 -m unittest discover -s tests -v
+```
